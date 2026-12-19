@@ -38,10 +38,18 @@ enum SigningInfo {
         return trimmed.isEmpty || trimmed.contains("$") ? nil : trimmed
     }
 
-    /// True when the build's Team ID doesn't match the team that signed this install, which makes
-    /// glasses camera sessions fail with "Device unavailable".
+    /// Built for Meta's Developer Mode (no Meta App ID): Meta skips app checks, so no Team ID is
+    /// needed — Developer Mode just has to be on in the Meta AI app.
+    static var isDeveloperModeBuild: Bool {
+        guard let mwdat = Bundle.main.object(forInfoDictionaryKey: "MWDAT") as? [String: Any] else { return true }
+        let appID = (mwdat["MetaAppID"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        return appID.isEmpty || appID == "0" || appID.contains("$")
+    }
+
+    /// True when a registered build's Team ID doesn't match the team that signed this install,
+    /// which makes glasses camera sessions fail with "Device unavailable".
     static var teamIDMismatch: Bool {
-        guard let signed = signedTeamID else { return false }
+        guard !isDeveloperModeBuild, let signed = signedTeamID else { return false }
         return builtTeamID != signed
     }
 }

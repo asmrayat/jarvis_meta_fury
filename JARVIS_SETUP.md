@@ -19,10 +19,10 @@ app on an iPhone from a computer (with the free tool Sideloadly).
 2. **Publish:** Unzip Jarvis. In GitHub Desktop, choose File → Add local repository → pick the
    `Jarvis` folder → **Publish repository**. A **public** repository gets free build minutes.
    (Private repositories have a small monthly allowance, and Mac minutes count 10×.)
-3. **Secrets:** On github.com, open your repository → Settings → Secrets and variables → Actions →
-   **New repository secret**. Add these two:
-   - `META_APP_ID`: your Meta App ID
-   - `META_CLIENT_TOKEN`: your Meta Client Token
+3. **Meta Developer Mode:** You don't need any secrets. Jarvis is built for Meta's Developer
+   Mode, so no Meta App ID or Team ID is needed. In the Meta AI app: Settings → App Info → tap the
+   app version 5 times → turn on **Developer Mode**. (A Meta App ID is only needed if you ever
+   publish Jarvis to other people.)
 4. **Build:** Go to the **Actions** tab → **Build Jarvis app** → **Run workflow**. It takes 20–40
    minutes. When it turns green, open the run and download **Jarvis-ipa** under Artifacts. Unzip it
    to get `Jarvis.ipa`.
@@ -31,12 +31,8 @@ app on an iPhone from a computer (with the free tool Sideloadly).
    `Jarvis.ipa` into Sideloadly, type your Apple ID, and click **Start**.
 6. **Turn on the iPhone:** Settings → Privacy & Security → **Developer Mode** → On (it restarts).
    Then Settings → General → VPN & Device Management → trust your Apple ID.
-7. **Team ID (once):** Open Jarvis → Settings → Glasses → **Signing**, and copy the Apple Team ID.
-   - Add it as a GitHub secret named `APPLE_TEAM_ID`.
-   - Enter it in your Meta Wearables Developer Center project (Configuration → Apple Team ID,
-     and turn on Camera access).
-   - Run the workflow again and reinstall with Sideloadly. Without this, the glasses camera fails
-     with "Device unavailable".
+7. **Register the glasses:** open Jarvis → Settings → Glasses → **Register** and approve it in the
+   Meta AI app. Jarvis then shows up under Meta AI → App connections → Developer mode apps.
 8. Continue with "In Jarvis" (step 9) below.
 
 Free Apple ID apps stop working after 7 days. Plug the phone in and click Start in Sideloadly

@@ -184,8 +184,10 @@ struct GlassesSettingsView: View {
                     Text("Signing")
                 } footer: {
                     if SigningInfo.teamIDMismatch {
-                        Text("This build doesn't contain your Team ID yet, so the glasses camera may fail with \"Device unavailable\". Put \(teamID) in your GitHub secret APPLE_TEAM_ID and in your Meta Wearables Developer Center project, rebuild, and reinstall.")
+                        Text("This build has a Meta App ID but not your Team ID, so the glasses camera may fail with \"Device unavailable\". Put \(teamID) in your GitHub secret APPLE_TEAM_ID and in your Meta Wearables Developer Center project, then rebuild and reinstall. Or delete the META_APP_ID secret to use Developer Mode.")
                             .foregroundColor(.orange)
+                    } else if SigningInfo.isDeveloperModeBuild {
+                        Text("Built for Meta Developer Mode: keep Developer Mode on in the Meta AI app. The Team ID is only needed if you register the app with Meta later.")
                     } else {
                         Text("This must also be entered in your Meta Wearables Developer Center project.")
                     }

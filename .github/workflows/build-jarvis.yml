@@ -4,12 +4,15 @@ name: Build Jarvis app
 # The result is an UNSIGNED Jarvis.ipa (under "Artifacts" on the run's page). Install it on your
 # iPhone with Sideloadly (Windows or Mac), which signs it with your Apple ID.
 #
-# Repository secrets used (Settings → Secrets and variables → Actions → New repository secret):
-#   META_APP_ID        required  App ID from the Meta Wearables Developer Center
-#   META_CLIENT_TOKEN  required  Client Token from the same page (the bare token, or AR|APP_ID|TOKEN)
-#   APPLE_TEAM_ID      optional  Your Apple Team ID. First build: leave it out, install, then copy it
-#                                from Jarvis → Settings → Glasses → Signing, add it here, and rebuild.
-#   BUNDLE_ID          optional  Defaults to com.<your-github-name>.jarvis
+# No secrets are needed for personal use: without META_APP_ID the app is built for Meta's
+# Developer Mode (turn it on in the Meta AI app), which is what Meta recommends for testing.
+#
+# Optional repository secrets (Settings → Secrets and variables → Actions → New repository secret):
+#   META_APP_ID        App ID from the Wearables Developer Center. Only for a registered app
+#                      (release channels); then META_CLIENT_TOKEN and APPLE_TEAM_ID are needed too.
+#   META_CLIENT_TOKEN  Client Token from the same page (the bare token, or AR|APP_ID|TOKEN)
+#   APPLE_TEAM_ID      Your Apple Team ID (Jarvis → Settings → Glasses → Signing shows it)
+#   BUNDLE_ID          Defaults to com.<your-github-name>.jarvis
 #   GEMINI_API_KEY     optional  Only used if this repository is PRIVATE (otherwise anyone could
 #                                download the app file and read the key). You can always type the
 #                                key in the app instead.
@@ -54,18 +57,23 @@ jobs:
           REPO_IS_PRIVATE: ${{ github.event.repository.private }}
         run: |
           set -euo pipefail
-          if [ -z "${META_APP_ID}" ] || [ -z "${META_CLIENT_TOKEN}" ]; then
-            echo "::error::Add the META_APP_ID and META_CLIENT_TOKEN repository secrets first (Settings → Secrets and variables → Actions)."
+          if [ -z "${META_APP_ID}" ]; then
+            echo "Building for Meta Developer Mode (no META_APP_ID secret)."
+            TOKEN=""
+          elif [ -z "${META_CLIENT_TOKEN}" ]; then
+            echo "::error::META_APP_ID is set but META_CLIENT_TOKEN isn't. Add it, or delete META_APP_ID to build for Developer Mode."
             exit 1
           fi
           if [ -z "${BUNDLE_ID}" ]; then
             owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9-')
             BUNDLE_ID="com.${owner}.jarvis"
           fi
-          case "${META_CLIENT_TOKEN}" in
-            AR\|*) TOKEN="${META_CLIENT_TOKEN}" ;;
-            *)     TOKEN="AR|${META_APP_ID}|${META_CLIENT_TOKEN}" ;;
-          esac
+          if [ -n "${META_APP_ID}" ]; then
+            case "${META_CLIENT_TOKEN}" in
+              AR\|*) TOKEN="${META_CLIENT_TOKEN}" ;;
+              *)     TOKEN="AR|${META_APP_ID}|${META_CLIENT_TOKEN}" ;;
+            esac
+          fi
           {
             echo "DEVELOPMENT_TEAM = ${APPLE_TEAM_ID}"
             echo "PRODUCT_BUNDLE_IDENTIFIER = ${BUNDLE_ID}"
@@ -83,8 +91,8 @@ jobs:
             fi
           fi
           echo "Bundle ID: ${BUNDLE_ID}"
-          if [ -z "${APPLE_TEAM_ID}" ]; then
-            echo "::warning::No APPLE_TEAM_ID yet. Install this build, copy the Team ID from Jarvis → Settings → Glasses → Signing, add it as a secret, and rebuild (the glasses camera needs it)."
+          if [ -n "${META_APP_ID}" ] && [ -z "${APPLE_TEAM_ID}" ]; then
+            echo "::warning::META_APP_ID is set but APPLE_TEAM_ID isn't. Registered apps need the Team ID (Jarvis → Settings → Glasses → Signing shows it). For personal use, delete META_APP_ID to use Developer Mode instead."
           fi
 
       - name: Generate the Xcode project
