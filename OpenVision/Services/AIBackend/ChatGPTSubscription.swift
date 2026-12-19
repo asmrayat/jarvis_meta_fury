@@ -83,6 +83,74 @@ enum ChatGPTSubscription {
     /// callers append them to `input` verbatim when continuing a tool loop.
     static func respond(model: String, instructions: String, input: [[String: Any]],
                         tools: [[String: Any]]) async throws -> [[String: Any]] {
+        let payload = try requestBody(model: model, instructions: instructions, input: input, tools: tools)
+        let (data, _) = try await send { credentials in responsesRequest(payload, credentials) }
+        let (items, failure) = parseStream(data)
+        if let failure { throw ChatGPTSubscriptionError.api(failure) }
+        return items
+    }
+
+    /// Jarvis: the same turn as `respond`, but read WHILE it streams. `onText` receives the reply
+    /// text so far (cumulative) at each sentence end and every few words, so speech can start on
+    /// the first sentence instead of after the whole answer has downloaded.
+    static func respondStreaming(model: String, instructions: String, input: [[String: Any]],
+                                 tools: [[String: Any]],
+                                 onText: @escaping @MainActor (String) -> Void) async throws -> [[String: Any]] {
+        let payload = try requestBody(model: model, instructions: instructions, input: input, tools: tools)
+        var credentials = try await OAuthTokenStore.shared.freshCredentials(for: provider)
+        for attempt in 0..<2 {
+            let (bytes, response) = try await URLSession.shared.bytes(for: responsesRequest(payload, credentials))
+            guard let http = response as? HTTPURLResponse else { throw ChatGPTSubscriptionError.noResponse }
+            if http.statusCode == 401, attempt == 0 {
+                credentials = try await OAuthTokenStore.shared.freshCredentials(for: provider, force: true)
+                continue
+            }
+            guard (200...299).contains(http.statusCode) else {
+                var errorBody = Data()
+                for try await byte in bytes { errorBody.append(byte) }
+                let detail = errorDetail(errorBody) ?? "HTTP \(http.statusCode)"
+                NSLog("[ChatGPT] request failed: %@", detail)
+                throw ChatGPTSubscriptionError.api(detail)
+            }
+
+            var items: [[String: Any]] = []
+            var failure: String?
+            var text = ""
+            var reportedCount = 0
+            for try await line in bytes.lines {
+                guard line.hasPrefix("data:") else { continue }
+                let json = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                guard let event = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else { continue }
+                switch event["type"] as? String {
+                case "response.output_text.delta":
+                    guard let delta = event["delta"] as? String, !delta.isEmpty else { continue }
+                    text += delta
+                    // Report at sentence ends and every ~24 characters, not on every token.
+                    if delta.contains(where: { ".!?\n".contains($0) }) || text.count - reportedCount >= 24 {
+                        reportedCount = text.count
+                        let snapshot = String(text.drop(while: { $0.isWhitespace }))
+                        if !snapshot.isEmpty { await onText(snapshot) }
+                    }
+                case "response.output_item.done":
+                    if let item = event["item"] as? [String: Any] { items.append(item) }
+                case "response.failed", "response.incomplete", "error":
+                    let response = event["response"] as? [String: Any]
+                    let error = (response?["error"] ?? event["error"]) as? [String: Any]
+                    failure = failure ?? (error?["message"] as? String ?? event["message"] as? String
+                        ?? (response?["incomplete_details"] as? [String: Any])?["reason"] as? String ?? "request failed")
+                default:
+                    continue
+                }
+            }
+            if let failure { throw ChatGPTSubscriptionError.api(failure) }
+            return items
+        }
+        throw OAuthError.authorizationExpired
+    }
+
+    /// The JSON body of one Responses turn.
+    private static func requestBody(model: String, instructions: String, input: [[String: Any]],
+                                    tools: [[String: Any]]) throws -> Data {
         var body: [String: Any] = [
             "model": model,
             "instructions": instructions,
@@ -100,20 +168,19 @@ enum ChatGPTSubscription {
             body["tools"] = tools
             body["tool_choice"] = "auto"
         }
-        let payload = try JSONSerialization.data(withJSONObject: body)
-        let (data, _) = try await send { credentials in
-            var request = URLRequest(url: URL(string: "\(baseURL)/responses")!)
-            request.httpMethod = "POST"
-            authorize(&request, credentials)
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-            request.httpBody = payload
-            request.timeoutInterval = 90
-            return request
-        }
-        let (items, failure) = parseStream(data)
-        if let failure { throw ChatGPTSubscriptionError.api(failure) }
-        return items
+        return try JSONSerialization.data(withJSONObject: body)
+    }
+
+    /// POST /responses with the given body, signed with `credentials`.
+    private static func responsesRequest(_ payload: Data, _ credentials: OAuthCredentials) -> URLRequest {
+        var request = URLRequest(url: URL(string: "\(baseURL)/responses")!)
+        request.httpMethod = "POST"
+        authorize(&request, credentials)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.httpBody = payload
+        request.timeoutInterval = 90
+        return request
     }
 
     /// Roughly the API-key path's `max_tokens: 400` (~4 characters per token). This backend rejects

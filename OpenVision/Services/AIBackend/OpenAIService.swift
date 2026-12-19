@@ -19,6 +19,9 @@ final class OpenAIService: ObservableObject {
     var onAgentMessage: ((String) -> Void)?
     /// Called when processing starts/stops (drives the thinking/listening state).
     var onProcessingChanged: ((Bool) -> Void)?
+    /// Jarvis: the reply so far while a ChatGPT-sign-in answer is still streaming (cumulative
+    /// text), so the voice agent can start speaking the first sentence right away.
+    var onPartialResponse: ((String) -> Void)?
 
     @Published private(set) var isConnected = false
 
@@ -86,15 +89,49 @@ final class OpenAIService: ObservableObject {
         input.append(["role": "user", "content": userContent])
 
         let tools = ChatGPTSubscription.responsesTools(fromChatTools: CloudChat.toolSpecs())
-        let model = settings.openAISubscriptionModel.isEmpty ? ChatGPTSubscription.defaultModel : settings.openAISubscriptionModel
+        var model = settings.openAISubscriptionModel.isEmpty ? ChatGPTSubscription.defaultModel : settings.openAISubscriptionModel
+        var triedOtherModel = false
+
+        // Text already spoken in earlier rounds of this turn (e.g. "Let me check" before a tool
+        // call), so the streamed text handed to speech only ever grows.
+        var spokenSoFar = ""
 
         for _ in 0..<4 {
-            let items = try await ChatGPTSubscription.respond(model: model, instructions: instructions, input: input, tools: tools)
+            let prefix = spokenSoFar
+            let items: [[String: Any]]
+            do {
+                items = try await ChatGPTSubscription.respondStreaming(
+                    model: model, instructions: instructions, input: input, tools: tools
+                ) { [weak self] partial in
+                    let cumulative = prefix.isEmpty ? partial : prefix + " " + partial
+                    guard cumulative.count <= ChatGPTSubscription.maxSpokenCharacters else { return }
+                    self?.onPartialResponse?(cumulative)
+                }
+            } catch ChatGPTSubscriptionError.api(let detail) where !triedOtherModel && detail.lowercased().contains("model") {
+                // Jarvis: the chosen model isn't on this account's plan. Pick one the account
+                // does have, remember it, and try again, instead of failing every question.
+                triedOtherModel = true
+                guard let replacement = try? await ChatGPTSubscription.fetchModels().first(where: { $0.slug != model }) else {
+                    throw ChatGPTSubscriptionError.api(detail)
+                }
+                NSLog("[ChatGPT] model %@ unavailable (%@), switching to %@", model, detail, replacement.slug)
+                model = replacement.slug
+                SettingsManager.shared.settings.openAISubscriptionModel = replacement.slug
+                continue
+            }
             // Echo every item (reasoning included) back — the backend is stateless (store:false).
             input.append(contentsOf: items)
 
+            let roundText = items
+                .filter { $0["type"] as? String == "message" }
+                .flatMap { ($0["content"] as? [[String: Any]]) ?? [] }
+                .compactMap { $0["type"] as? String == "output_text" ? $0["text"] as? String : nil }
+                .joined()
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
             let calls = items.filter { $0["type"] as? String == "function_call" }
             if !calls.isEmpty {
+                if !roundText.isEmpty { spokenSoFar = prefix.isEmpty ? roundText : prefix + " " + roundText }
                 for call in calls {
                     let result = await CloudChat.runTool(call["name"] as? String ?? "", arguments: call["arguments"] as? String)
                     input.append(["type": "function_call_output", "call_id": call["call_id"] as? String ?? "", "output": result])
@@ -102,13 +139,8 @@ final class OpenAIService: ObservableObject {
                 continue
             }
 
-            let reply = items
-                .filter { $0["type"] as? String == "message" }
-                .flatMap { ($0["content"] as? [[String: Any]]) ?? [] }
-                .compactMap { $0["type"] as? String == "output_text" ? $0["text"] as? String : nil }
-                .joined()
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !reply.isEmpty else { throw CloudChatError.emptyReply("ChatGPT") }
+            guard !roundText.isEmpty else { throw CloudChatError.emptyReply("ChatGPT") }
+            let reply = prefix.isEmpty ? roundText : prefix + " " + roundText
             return ChatGPTSubscription.capForSpeech(reply)
         }
         throw CloudChatError.api("ChatGPT", "search loop didn't converge")

@@ -1,8 +1,14 @@
 // Jarvis - VoiceAgentView.swift
-// Beautiful main voice conversation UI with glassmorphism design.
+// The one Jarvis screen: a calm orb, what you said, and Jarvis's reply. Everything else
+// (settings, history, meeting notes) sits behind the menu button.
 //
-// MVVM: this view only renders state and forwards interactions — every piece of orchestration
-// (session lifecycle, command routing, live video, TTS streaming) lives in VoiceAgentViewModel.
+// Design notes:
+// - No animated blur background, particle timer or per-frame orb redraws. Those ran constantly
+//   on the GPU and main thread next to the microphone and speech recognizer, and made the whole
+//   app stutter. The orb now pulses with Core Animation (scale/opacity only), which costs almost
+//   nothing, and stops completely when idle.
+// - MVVM: this view only renders state and forwards taps. Session lifecycle, command routing,
+//   live video and speech all stay in VoiceAgentViewModel.
 
 import SwiftUI
 
@@ -11,6 +17,7 @@ struct VoiceAgentView: View {
 
     @EnvironmentObject var settingsManager: SettingsManager
     @EnvironmentObject var glassesManager: GlassesManager
+    @EnvironmentObject var conversationManager: ConversationManager
 
     // MARK: - ViewModel
 
@@ -28,92 +35,53 @@ struct VoiceAgentView: View {
     @StateObject private var documentFocus = DocumentFocus.shared
     @StateObject private var meetingNotes = MeetingNotesController.shared
 
+    // MARK: - Menu panels
+
+    /// The screens behind the menu button, shown as sheets.
+    enum Panel: String, Identifiable {
+        case settings, history, meetings
+        var id: String { rawValue }
+    }
+
+    @State private var panel: Panel?
+
     // MARK: - Body
 
     var body: some View {
         ZStack {
-            // Beautiful animated background
-            AnimatedBackground()
+            Theme.bg.ignoresSafeArea()
 
-            // Particle effects
-            ParticleEffect(particleCount: 30)
-                .opacity(0.5)
-
-            // Main content — the orb stays vertically centered and STABLE. The transcript is a
-            // separate overlay (below) so it can never push the orb around.
             VStack(spacing: 0) {
                 topBar
-                    .padding(.top, 8)
-                // Document-focus pill: visible whenever a document is "open" so the mode is never
-                // silently steering answers. Tap to release focus.
-                if let doc = documentFocus.activeDocument {
-                    HStack(spacing: 6) {
-                        Image(systemName: "book.fill").font(.caption2)
-                        Text(doc.title).font(.caption.bold()).lineLimit(1)
-                        Image(systemName: "xmark.circle.fill").font(.caption2).opacity(0.7)
-                    }
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Capsule().fill(Color.indigo.opacity(0.8)))
-                    .padding(.top, 8)
-                    .onTapGesture { documentFocus.deactivate() }
-                    .transition(.opacity)
+                statusPills
+                Spacer(minLength: 16)
+                orb
+                statusText
+                    .padding(.top, 24)
+                Spacer(minLength: 16)
+                if settingsManager.settings.showTranscripts {
+                    conversation
                 }
-                if meetingNotes.isActive {
-                    meetingBanner
-                        .padding(.top, 8)
-                        .transition(.opacity)
-                } else if meetingNotes.summarizingID != nil {
-                    HStack(spacing: 6) {
-                        ProgressView().tint(.white).scaleEffect(0.7)
-                        Text("Writing meeting notes…").font(.caption.bold())
-                    }
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Capsule().fill(Color.black.opacity(0.55)))
-                    .padding(.top, 8)
-                    .transition(.opacity)
-                }
-                Spacer()
-                centerContent
-                Spacer()
             }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 12)
 
-            // Transcript floats over the bottom; growing text stays inside its own card and doesn't
-            // move the orb.
-            if settingsManager.settings.showTranscripts
-                && (!viewModel.userTranscript.isEmpty || !viewModel.aiTranscript.isEmpty || viewModel.agentState == .thinking) {
-                VStack {
-                    Spacer()
-                    transcriptArea
-                        .padding(.bottom, 28)
-                }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-
-            // Error overlay
             if let error = viewModel.errorMessage {
-                errorOverlay(error)
+                errorBanner(error)
             }
         }
-        // Animate the state text and the transcript's appear/disappear only — NOT every streamed
-        // token (the old .spring on userTranscript/aiTranscript sprang the whole view and jostled
-        // the orb on every word).
-        .animation(.easeInOut(duration: 0.3), value: viewModel.agentState)
-        .animation(.easeInOut(duration: 0.35), value: viewModel.userTranscript.isEmpty)
-        .animation(.easeInOut(duration: 0.35), value: viewModel.aiTranscript.isEmpty)
+        .animation(.easeInOut(duration: 0.25), value: viewModel.agentState)
+        .animation(.easeInOut(duration: 0.25), value: viewModel.errorMessage)
         .onAppear { viewModel.onAppear() }
         .onDisappear { viewModel.onDisappear() }
         .task {
             await viewModel.requestSpeechAuthorization()
         }
         // Observe TTS state changes
-        .onChange(of: ttsService.isSpeaking) { isSpeaking in
+        .onChange(of: ttsService.isSpeaking) { _, isSpeaking in
             viewModel.ttsSpeakingChanged(isSpeaking)
         }
-        .onChange(of: kokoroTTS.isSpeaking) { speaking in
+        .onChange(of: kokoroTTS.isSpeaking) { _, speaking in
             viewModel.neuralSpeakingChanged(speaking)
         }
         .onChange(of: grokTTS.isSpeaking) { _, speaking in
@@ -123,267 +91,334 @@ struct VoiceAgentView: View {
             viewModel.neuralSpeakingChanged(speaking)
         }
         // Control thinking sound based on agent state
-        .onChange(of: viewModel.agentState) { newState in
+        .onChange(of: viewModel.agentState) { _, newState in
             viewModel.agentStateChanged(newState)
         }
         // Observe VoiceCommandService state changes
-        .onChange(of: voiceCommandService.state) { newState in
+        .onChange(of: voiceCommandService.state) { _, newState in
             viewModel.voiceStateChanged(newState)
         }
+        // Same as the old tabs: the voice screen stops listening while another screen is open,
+        // and picks up again when it closes.
+        .onChange(of: panel) { _, newPanel in
+            if newPanel == nil {
+                viewModel.onAppear()
+            } else {
+                viewModel.onDisappear()
+            }
+        }
+        .sheet(item: $panel) { which in
+            Group {
+                switch which {
+                case .settings: SettingsView()
+                case .history: ConversationListView()
+                case .meetings: MeetingsView()
+                }
+            }
+            .environmentObject(settingsManager)
+            .environmentObject(glassesManager)
+            .environmentObject(conversationManager)
+            .preferredColorScheme(.dark)
+        }
     }
 
-    // MARK: - Top Bar
+    // MARK: - Top bar
 
     private var topBar: some View {
-        HStack {
-            // AI Backend status (or Live Video indicator)
-            if viewModel.isLiveVideoMode {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(.red)
-                        .frame(width: 10, height: 10)
-                        .overlay(
-                            Circle()
-                                .stroke(.red.opacity(0.5), lineWidth: 2)
-                                .scaleEffect(1.5)
-                        )
-
-                    Text("LIVE")
-                        .font(.caption.bold())
-                        .foregroundColor(.white)
-
-                    Image(systemName: "video.fill")
-                        .font(.caption)
-                        .foregroundColor(.white)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(
-                    Capsule()
-                        .fill(.red.opacity(0.8))
-                )
-            } else {
-                StatusPill(
-                    status: settingsManager.settings.backendDisplayName,
-                    color: viewModel.agentState == .idle ? .gray : .green,
-                    isConnected: viewModel.agentState != .idle && viewModel.agentState != .connecting
-                )
-            }
-
-            Spacer()
-
-            // Transient "Saved to Photos" / failure status after a recording finishes.
-            if let status = viewModel.recordingStatus {
-                Text(status)
-                    .font(.caption.bold())
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Capsule().fill(.black.opacity(0.55)))
-                    .transition(.opacity)
-            }
-
-            // Meeting notes: transcribe on the phone, summarise at the end.
-            Button {
-                viewModel.toggleMeetingNotes()
-            } label: {
-                Image(systemName: meetingNotes.isActive ? "stop.circle.fill" : "note.text")
-                    .font(.title2)
-                    .foregroundColor(meetingNotes.isActive ? .orange : .white)
-                    .padding(.horizontal, 4)
-            }
-            .accessibilityLabel(meetingNotes.isActive ? "Stop meeting notes" : "Start meeting notes")
-
-            // POV recording toggle (glasses video + as-heard audio → Photos).
-            if glassesManager.isRegistered {
-                Button {
-                    viewModel.toggleRecording()
-                } label: {
-                    Image(systemName: viewModel.isRecording ? "stop.circle.fill" : "record.circle")
-                        .font(.title2)
-                        .foregroundColor(viewModel.isRecording ? .red : .white)
-                        .padding(.horizontal, 4)
-                }
-                .accessibilityLabel(viewModel.isRecording ? "Stop recording" : "Record point of view")
-            }
-
-            // Glasses status
-            HStack(spacing: 8) {
-                Image(systemName: "eyeglasses")
-                    .foregroundColor(glassesManager.isRegistered ? .green : .gray)
-
-                if glassesManager.isStreaming {
-                    Circle()
-                        .fill(.red)
-                        .frame(width: 8, height: 8)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(
-                Capsule()
-                    .fill(.ultraThinMaterial)
-                    .overlay(
-                        Capsule()
-                            .stroke(Color.white.opacity(0.1), lineWidth: 1)
-                    )
-            )
-        }
-        .padding(.horizontal)
-    }
-
-    // MARK: - Meeting banner
-
-    /// Elapsed time, the words being transcribed now, and a Stop button.
-    private var meetingBanner: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Circle().fill(.orange).frame(width: 8, height: 8)
-                Text("Taking notes").font(.caption.bold())
-                if let started = meetingNotes.startedAt {
-                    TimelineView(.periodic(from: started, by: 1)) { context in
-                        Text(MeetingNotesLogic.clock(context.date.timeIntervalSince(started)))
-                            .font(.caption.monospacedDigit())
-                            .opacity(0.8)
-                    }
-                }
-                Spacer()
-                Button("Stop") { viewModel.toggleMeetingNotes() }
-                    .font(.caption.bold())
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(Color.orange))
-            }
-            Text(meetingNotes.statusLine
-                 ?? (meetingNotes.liveLine.isEmpty
-                     ? "Listening… say \(MeetingNotesLogic.stopHint(localeID: settingsManager.settings.meetingLanguage)) to finish."
-                     : meetingNotes.liveLine))
-                .font(.caption)
-                .lineLimit(2)
-                .truncationMode(.head)
-                .opacity(0.85)
-        }
-        .foregroundColor(.white)
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 14).fill(.ultraThinMaterial))
-        .padding(.horizontal)
-        .accessibilityElement(children: .contain)
-    }
-
-    // MARK: - Center Content
-
-    /// Map the agent state to the orb's visual mode.
-    private var orbMode: SwirlOrb.Mode {
-        switch viewModel.agentState {
-        case .listening: return .listening
-        case .speaking: return .speaking
-        case .thinking, .toolRunning, .connecting: return .thinking
-        case .idle, .liveVideo: return .idle
-        }
-    }
-
-    private var centerContent: some View {
-        VStack(spacing: 28) {
-            // Heading / status prompt
-            Group {
-                if viewModel.agentState == .liveVideo {
-                    VStack(spacing: 6) {
-                        Text(settingsManager.settings.backendDisplayName)
-                            .font(.headline)
-                            .foregroundColor(Theme.heading)
-                        Text("Say \"stop video\" to exit")
-                            .font(.caption)
-                            .foregroundColor(Theme.textSecondary)
-                    }
-                } else if viewModel.agentState == .idle && settingsManager.settings.wakeWordEnabled {
-                    VStack(spacing: 8) {
-                        Text("What can I see?")
-                            .font(.system(size: 30, weight: .bold, design: .rounded))
-                            .foregroundColor(Theme.heading)
-                        if viewModel.isVoiceReady {
-                            Text("Say \"\(settingsManager.settings.wakeWord)\" or tap the orb")
-                                .font(.subheadline)
-                                .foregroundColor(Theme.textSecondary)
-                        } else {
-                            HStack(spacing: 8) {
-                                ProgressView().tint(Theme.accent).scaleEffect(0.8)
-                                Text("Initializing voice…")
-                                    .font(.subheadline)
-                                    .foregroundColor(Theme.textSecondary)
-                            }
-                        }
-                    }
-                }
-            }
-            .transition(.opacity)
-
-            // The assistant identity: swirling emerald orb (tap to start/stop a session)
-            SwirlOrb(mode: orbMode, size: 250)
-                .onTapGesture { viewModel.toggleSession() }
-
-            // Status text
-            Text(viewModel.agentState.displayText)
-                .font(.title3)
-                .fontWeight(.medium)
+        HStack(spacing: 10) {
+            Text(Constants.Assistant.name)
+                .font(.system(size: 24, weight: .semibold, design: .rounded))
                 .foregroundColor(Theme.textPrimary)
 
-            // Tool status
-            if let tool = viewModel.currentToolName, viewModel.agentState == .toolRunning {
-                ToolStatusView(toolName: tool, isRunning: true)
-                    .transition(.scale.combined(with: .opacity))
+            Spacer()
+
+            // Glasses or phone microphone
+            HStack(spacing: 6) {
+                Image(systemName: glassesManager.isRegistered ? "eyeglasses" : "iphone")
+                if glassesManager.isStreaming {
+                    Circle().fill(.red).frame(width: 7, height: 7)
+                }
             }
+            .font(.subheadline.weight(.semibold))
+            .foregroundColor(glassesManager.isRegistered ? Theme.accent : Theme.textSecondary)
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+            .background(Capsule().fill(Theme.bgElevated))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(glassesManager.isRegistered ? "Glasses connected" : "Using the phone microphone")
+
+            Menu {
+                Button { panel = .settings } label: { Label("Settings", systemImage: "gearshape") }
+                Button { panel = .history } label: { Label("History", systemImage: "clock") }
+                Button { panel = .meetings } label: { Label("Meeting notes", systemImage: "note.text") }
+            } label: {
+                Image(systemName: "line.3.horizontal")
+                    .font(.headline)
+                    .foregroundColor(Theme.textPrimary)
+                    .frame(width: 44, height: 44)
+                    .background(Circle().fill(Theme.bgElevated))
+            }
+            .accessibilityLabel("Menu")
+        }
+        .padding(.top, 8)
+    }
+
+    // MARK: - Status pills (only when something special is going on)
+
+    @ViewBuilder
+    private var statusPills: some View {
+        VStack(spacing: 8) {
+            if viewModel.isLiveVideoMode {
+                pill(icon: "video.fill", text: "Live video · say \"stop video\" to end", color: .red)
+            }
+            if let doc = documentFocus.activeDocument {
+                Button { documentFocus.deactivate() } label: {
+                    pill(icon: "book.fill", text: "\(doc.title) · tap to close", color: .indigo)
+                }
+                .buttonStyle(.plain)
+            }
+            if meetingNotes.isActive {
+                Button { viewModel.toggleMeetingNotes() } label: {
+                    pill(icon: "record.circle", text: "Taking notes · tap to stop", color: .orange)
+                }
+                .buttonStyle(.plain)
+            } else if meetingNotes.summarizingID != nil {
+                pill(icon: "text.badge.checkmark", text: "Writing meeting notes…", color: Theme.bgElevated)
+            }
+            if let status = viewModel.recordingStatus {
+                pill(icon: "checkmark.circle", text: status, color: Theme.bgElevated)
+            }
+        }
+        .padding(.top, 10)
+    }
+
+    private func pill(icon: String, text: String, color: Color) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+            Text(text).lineLimit(1)
+        }
+        .font(.caption.weight(.semibold))
+        .foregroundColor(.white)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Capsule().fill(color.opacity(0.85)))
+    }
+
+    // MARK: - Orb
+
+    private var orb: some View {
+        JarvisOrb(state: viewModel.agentState)
+            .frame(width: 210, height: 210)
+            .contentShape(Circle())
+            .onTapGesture { viewModel.toggleSession() }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(viewModel.isSessionActive ? "Stop Jarvis" : "Start Jarvis")
+            .accessibilityAddTraits(.isButton)
+    }
+
+    // MARK: - Status text
+
+    private var statusText: some View {
+        VStack(spacing: 6) {
+            Text(statusTitle)
+                .font(.title3.weight(.semibold))
+                .foregroundColor(Theme.textPrimary)
+            Text(statusHint)
+                .font(.subheadline)
+                .foregroundColor(Theme.textSecondary)
+                .multilineTextAlignment(.center)
         }
     }
 
-    // MARK: - Transcript Area
-
-    // Bubbles float directly over the background (no outer card box — the old GlassCard wrapper
-    // was a mostly-empty gray slab).
-    private var transcriptArea: some View {
-        TranscriptView(
-            userText: viewModel.userTranscript,
-            aiText: viewModel.aiTranscript,
-            isAIStreaming: viewModel.agentState == .speaking
-        )
-        .padding(.horizontal, 20)
+    private var statusTitle: String {
+        switch viewModel.agentState {
+        case .idle: return viewModel.isVoiceReady ? "Ready" : "Starting…"
+        case .connecting: return "Connecting…"
+        case .listening: return "Listening…"
+        case .thinking: return "Thinking…"
+        case .speaking: return "Speaking…"
+        case .toolRunning: return viewModel.currentToolName.map { "Using \($0)…" } ?? "Working…"
+        case .liveVideo: return "Live video"
+        }
     }
 
-    // MARK: - Error Overlay
+    private var statusHint: String {
+        let wake = settingsManager.settings.wakeWord
+        switch viewModel.agentState {
+        case .idle:
+            return settingsManager.settings.wakeWordEnabled
+                ? "Say “\(wake)” or tap the circle"
+                : "Tap the circle to talk"
+        case .listening: return "Ask me anything"
+        case .liveVideo: return "I can see through your glasses"
+        case .speaking: return "Tap the circle to stop"
+        default: return " "
+        }
+    }
 
-    private func errorOverlay(_ message: String) -> some View {
+    // MARK: - Conversation
+
+    private var hasConversation: Bool {
+        !viewModel.userTranscript.isEmpty || !viewModel.aiTranscript.isEmpty
+    }
+
+    private var conversation: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if !viewModel.userTranscript.isEmpty {
+                    transcriptLine(label: "You", text: viewModel.userTranscript, color: Theme.textSecondary)
+                }
+                if !viewModel.aiTranscript.isEmpty {
+                    transcriptLine(label: Constants.Assistant.name, text: viewModel.aiTranscript, color: Theme.textPrimary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+        }
+        .defaultScrollAnchor(.bottom)
+        .frame(maxHeight: 240)
+        .background(RoundedRectangle(cornerRadius: 20).fill(Theme.bgElevated))
+        // Space is kept even when empty, so the orb never jumps when text appears.
+        .opacity(hasConversation ? 1 : 0)
+    }
+
+    private func transcriptLine(label: String, text: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label.uppercased())
+                .font(.caption2.weight(.bold))
+                .foregroundColor(Theme.accent)
+            Text(text)
+                .font(.body)
+                .foregroundColor(color)
+                .textSelection(.enabled)
+        }
+    }
+
+    // MARK: - Error banner
+
+    private func errorBanner(_ message: String) -> some View {
         VStack {
             Spacer()
-
-            HStack {
+            HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundColor(.orange)
-
                 Text(message)
                     .font(.subheadline)
                     .foregroundColor(.white)
-
-                Spacer()
-
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 Button {
                     viewModel.errorMessage = nil
                 } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundColor(.white.opacity(0.6))
+                    Image(systemName: "xmark")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(.white.opacity(0.7))
                 }
+                .accessibilityLabel("Dismiss")
             }
-            .padding()
-            .background(
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(Color.red.opacity(0.8))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16)
-                            .stroke(Color.white.opacity(0.2), lineWidth: 1)
-                    )
-            )
-            .padding(.horizontal)
-            .padding(.bottom, 150)
+            .padding(14)
+            .background(RoundedRectangle(cornerRadius: 16).fill(Color(red: 0.35, green: 0.08, blue: 0.08)))
+            .padding(.horizontal, 20)
+            .padding(.bottom, 24)
         }
         .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+}
+
+// MARK: - Orb
+
+/// A calm, cheap orb: one gradient circle and a soft ring. A fresh view per state restarts its
+/// pulse cleanly; idle doesn't animate at all.
+struct JarvisOrb: View {
+    var state: VoiceAgentViewModel.AgentState
+
+    var body: some View {
+        OrbLayers(
+            color: color,
+            icon: icon,
+            pulseScale: pulseScale,
+            pulseDuration: pulseDuration,
+            animates: state != .idle
+        )
+        .id(state)
+    }
+
+    private var color: Color {
+        switch state {
+        case .idle: return Theme.accentDeep
+        case .connecting, .thinking, .toolRunning: return Theme.accent
+        case .listening, .liveVideo: return Theme.accentBright
+        case .speaking: return Theme.glow
+        }
+    }
+
+    private var icon: String {
+        switch state {
+        case .idle: return "mic.fill"
+        case .connecting, .thinking, .toolRunning: return "ellipsis"
+        case .listening: return "waveform"
+        case .speaking: return "speaker.wave.2.fill"
+        case .liveVideo: return "video.fill"
+        }
+    }
+
+    private var pulseScale: CGFloat {
+        switch state {
+        case .idle: return 1.0
+        case .connecting, .thinking, .toolRunning: return 1.04
+        case .listening, .liveVideo: return 1.07
+        case .speaking: return 1.1
+        }
+    }
+
+    private var pulseDuration: Double {
+        switch state {
+        case .speaking: return 0.55
+        case .connecting, .thinking, .toolRunning: return 0.9
+        default: return 1.4
+        }
+    }
+}
+
+private struct OrbLayers: View {
+    let color: Color
+    let icon: String
+    let pulseScale: CGFloat
+    let pulseDuration: Double
+    let animates: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulse = false
+
+    var body: some View {
+        ZStack {
+            // Soft outer ring that breathes out
+            Circle()
+                .stroke(color.opacity(0.5), lineWidth: 2)
+                .scaleEffect(pulse ? pulseScale + 0.12 : 1.0)
+                .opacity(animates ? (pulse ? 0.15 : 0.6) : 0.3)
+
+            // Body
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [color, color.opacity(0.45), Theme.bg],
+                        center: .center,
+                        startRadius: 6,
+                        endRadius: 115
+                    )
+                )
+                .scaleEffect(pulse ? pulseScale : 1.0)
+
+            Image(systemName: icon)
+                .font(.system(size: 36, weight: .semibold))
+                .foregroundColor(.white.opacity(0.92))
+        }
+        .onAppear {
+            guard animates, !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: pulseDuration).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        }
     }
 }
 
@@ -391,5 +426,6 @@ struct VoiceAgentView: View {
     VoiceAgentView()
         .environmentObject(SettingsManager.shared)
         .environmentObject(GlassesManager.shared)
+        .environmentObject(ConversationManager.shared)
         .preferredColorScheme(.dark)
 }

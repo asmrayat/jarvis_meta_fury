@@ -31,7 +31,7 @@ app on an iPhone from a computer (with the free tool Sideloadly).
    `Jarvis.ipa` into Sideloadly, type your Apple ID, and click **Start**.
 6. **Turn on the iPhone:** Settings → Privacy & Security → **Developer Mode** → On (it restarts).
    Then Settings → General → VPN & Device Management → trust your Apple ID.
-7. **Register the glasses:** open Jarvis → Settings → Glasses → **Register** and approve it in the
+7. **Register the glasses:** open Jarvis → **☰ menu** (top right) → Settings → Glasses → **Register** and approve it in the
    Meta AI app. Jarvis then shows up under Meta AI → App connections → Developer mode apps.
 8. Continue with "In Jarvis" (step 9) below.
 
@@ -100,6 +100,10 @@ cp OpenVision/Config/Config.swift.example OpenVision/Config/Config.swift
 
 ## Using it
 
+Jarvis has **one screen**: tap the circle (or say "Hey Jarvis") to talk. What you said and Jarvis's
+reply appear underneath. **Settings, History and Meeting notes** are in the **☰ menu** at the top
+right. Swipe a page down to close it.
+
 | Say | What happens |
 |---|---|
 | "Hey Jarvis, what's the capital of Japan?" | Answers out loud |
@@ -109,7 +113,7 @@ cp OpenVision/Config/Config.swift.example OpenVision/Config/Config.swift
 | "Jarvis, stop" | Stops it talking |
 | "Hey Jarvis, set a timer for 10 minutes" | Timers, reminders, calendar, notes |
 
-You can change the wake phrase in Settings → Voice Control.
+You can change the wake phrase in ☰ → Settings → Voice Control.
 
 ## Memory
 
@@ -122,7 +126,7 @@ You can change the wake phrase in Settings → Voice Control.
 | "Jarvis, what do you remember?" | Reads back the latest memories |
 | "Jarvis, forget that" | Deletes the last thing you asked it to remember |
 
-- Memories live in **Settings → Memories**, where you can read, edit or delete them. They're stored
+- Memories live in **☰ → Settings → Memories**, where you can read, edit or delete them. They're stored
   on your phone.
 - Each one is labelled with the date and time you said it, so Jarvis knows *when* you told it.
 - "Remember **to** buy milk" is treated as a reminder, not a memory (it goes to the AI, which can

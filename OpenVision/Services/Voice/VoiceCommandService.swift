@@ -100,7 +100,18 @@ final class VoiceCommandService: ObservableObject {
 
     // MARK: - Speech Recognition
 
-    private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    private let speechRecognizer = VoiceCommandService.makeSpeechRecognizer()
+
+    /// Jarvis: recognise the phone's own English (en-GB, en-IN, en-AU…), which hears its owner's
+    /// accent better than a fixed en-US. Falls back to en-US for non-English phones.
+    nonisolated private static func makeSpeechRecognizer() -> SFSpeechRecognizer? {
+        if let language = Locale.current.language.languageCode?.identifier, language == "en",
+           let region = Locale.current.region?.identifier,
+           let local = SFSpeechRecognizer(locale: Locale(identifier: "en-\(region)")) {
+            return local
+        }
+        return SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    }
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
 
@@ -326,6 +337,12 @@ final class VoiceCommandService: ObservableObject {
     private func configureRecognitionRequest(_ request: SFSpeechAudioBufferRecognitionRequest) {
         request.shouldReportPartialResults = true
         request.taskHint = .search
+        // Jarvis: recognise on the phone when it can. Faster results, no network round trip, and
+        // no server request limits — the always-on wake-word listener used to hit those and go
+        // quiet ("responds once in a while").
+        if speechRecognizer?.supportsOnDeviceRecognition == true {
+            request.requiresOnDeviceRecognition = true
+        }
         var phrases = Constants.Voice.wakeWordHints
         if !wakeWord.isEmpty && !phrases.contains(wakeWord) { phrases.insert(wakeWord, at: 0) }
         request.contextualStrings = phrases
@@ -814,7 +831,21 @@ final class VoiceCommandService: ObservableObject {
     /// this signal measures "no new transcript for N seconds", NOT silence — SFSpeechRecognizer
     /// emits partials in bursts with ~1s gaps mid-sentence, so anything short cuts the user off.
     private func resetSilenceTimer() {
-        guard !speechDetector.isAvailable else { return }
+        if speechDetector.isAvailable {
+            // Jarvis: VAD normally commits the turn. Keep a backstop in case it misses the end of
+            // speech — but never replace VAD's own short commit timer once it's running.
+            guard !vadCommitPending else { return }
+            silenceTimer?.invalidate()
+            silenceTimer = Timer.scheduledTimer(withTimeInterval: Constants.Voice.vadBackstopTimeout, repeats: false) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, !self.vadCommitPending, !self.currentTranscription.isEmpty,
+                          self.state == .listening || self.state == .conversationMode else { return }
+                    print("[VoiceCommand] VAD missed end-of-speech — backstop committing")
+                    self.handleSilenceTimeout()
+                }
+            }
+            return
+        }
         silenceTimer?.invalidate()
         silenceTimer = Timer.scheduledTimer(withTimeInterval: Constants.Voice.silenceTimeout, repeats: false) { [weak self] _ in
             Task { @MainActor in

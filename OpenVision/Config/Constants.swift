@@ -125,7 +125,12 @@ enum Constants {
         /// for N seconds", not silence, and SFSpeechRecognizer emits partials in bursts with ~1s
         /// gaps mid-sentence, so it has to stay long or it cuts the user off. With VAD the turn is
         /// committed from real end-of-speech plus `vadCommitGrace` instead.
-        static let silenceTimeout: TimeInterval = 4.0
+        static let silenceTimeout: TimeInterval = 2.5   // Jarvis: was 4.0 — too long a wait
+
+        /// Jarvis: when acoustic VAD is running it normally ends the turn, but if it misses the end
+        /// of speech (noise, a quiet voice) the command used to hang until the 10 s command timeout.
+        /// This backstop commits once the transcript has stopped changing for this long.
+        static let vadBackstopTimeout: TimeInterval = 2.5
 
         /// Extra wait after VAD reports end-of-speech before committing the turn (seconds).
         ///

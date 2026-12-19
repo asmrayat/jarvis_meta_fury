@@ -11,7 +11,7 @@ name: Build Jarvis app
 #   META_APP_ID        App ID from the Wearables Developer Center. Only for a registered app
 #                      (release channels); then META_CLIENT_TOKEN and APPLE_TEAM_ID are needed too.
 #   META_CLIENT_TOKEN  Client Token from the same page (the bare token, or AR|APP_ID|TOKEN)
-#   APPLE_TEAM_ID      Your Apple Team ID (Jarvis → Settings → Glasses → Signing shows it)
+#   APPLE_TEAM_ID      Your Apple Team ID (Jarvis → ☰ → Settings → Glasses → Signing shows it)
 #   BUNDLE_ID          Defaults to com.<your-github-name>.jarvis
 #   GEMINI_API_KEY     optional  Only used if this repository is PRIVATE (otherwise anyone could
 #                                download the app file and read the key). You can always type the
@@ -87,12 +87,12 @@ jobs:
               /usr/bin/sed -i '' "s|static let defaultGeminiAPIKey = \"\"|static let defaultGeminiAPIKey = \"${GEMINI_API_KEY}\"|" OpenVision/Config/Config.swift
               echo "Gemini key built in (private repository)."
             else
-              echo "::warning::GEMINI_API_KEY was NOT built in: this repository is public, so anyone could read it from the app file. Type the key in Jarvis → Settings → AI Backend → Gemini Live instead."
+              echo "::warning::GEMINI_API_KEY was NOT built in: this repository is public, so anyone could read it from the app file. Type the key in Jarvis → ☰ → Settings → AI Backend → Gemini Live instead."
             fi
           fi
           echo "Bundle ID: ${BUNDLE_ID}"
           if [ -n "${META_APP_ID}" ] && [ -z "${APPLE_TEAM_ID}" ]; then
-            echo "::warning::META_APP_ID is set but APPLE_TEAM_ID isn't. Registered apps need the Team ID (Jarvis → Settings → Glasses → Signing shows it). For personal use, delete META_APP_ID to use Developer Mode instead."
+            echo "::warning::META_APP_ID is set but APPLE_TEAM_ID isn't. Registered apps need the Team ID (Jarvis → ☰ → Settings → Glasses → Signing shows it). For personal use, delete META_APP_ID to use Developer Mode instead."
           fi
 
       - name: Generate the Xcode project

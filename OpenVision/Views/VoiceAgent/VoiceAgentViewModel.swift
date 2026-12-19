@@ -827,6 +827,16 @@ final class VoiceAgentViewModel: ObservableObject {
             if self.canStreamSpeech { self.feedStreamingSpeech(partial, isFinal: false) }
         }
 
+        // Jarvis: ChatGPT sign-in streams too — speak the first sentence while the rest arrives.
+        OpenAIService.shared.onPartialResponse = { [weak self] (partial: String) in
+            guard let self else { return }
+            guard self.backendTurnGeneration == self.conversationGeneration else { return }
+            guard self.isSessionActive || self.isLiveVideoMode else { return }
+            self.aiTranscript = partial
+            MetricsCollector.shared.markFirstToken()
+            if self.canStreamSpeech { self.feedStreamingSpeech(partial, isFinal: false) }
+        }
+
         // OpenClaw extras: tool status + device-side tool calls.
         OpenClawService.shared.onToolStatusChanged = { [weak self] (toolName: String?, isRunning: Bool) in
             guard let self else { return }
@@ -1077,7 +1087,39 @@ final class VoiceAgentViewModel: ObservableObject {
         } catch {
             errorMessage = "Failed to send command: \(error.localizedDescription)"
             agentState = isSessionActive ? .listening : .idle
+            // Jarvis: on the glasses there's no screen to read — say what went wrong.
+            speakError(error)
         }
+    }
+
+    /// Jarvis: say a failed request out loud — unless the user cancelled it or ended the session.
+    private func speakError(_ error: Error) {
+        if error is CancellationError { return }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return }
+        guard isSessionActive else { return }
+        speakNotice(spokenError(for: error))
+    }
+
+    /// Jarvis: a short spoken explanation of a failed request, with what to do about it.
+    private func spokenError(for error: Error) -> String {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost:
+                return "I can't reach the internet right now. Check your connection and try again."
+            case .timedOut:
+                return "That took too long. Please try again."
+            default:
+                break
+            }
+        }
+        let settings = settingsManager.settings
+        if settings.aiBackend == .openAI && settings.openAIAuthMode == .chatGPTSubscription {
+            if !settings.isOpenAIConfigured {
+                return "You're not signed in to ChatGPT. Open settings, then OpenAI, and sign in."
+            }
+            return "ChatGPT didn't answer. ChatGPT sign-in needs a Plus or Pro plan. You can also switch to Gemini with a free key in settings."
+        }
+        return "Sorry, I couldn't get an answer. Please try again."
     }
 
     /// Clear local history and give any stateful backend a genuinely fresh session.
@@ -2302,6 +2344,7 @@ final class VoiceAgentViewModel: ObservableObject {
             print("[VoiceAgent] Failed to send: \(error)")
             errorMessage = "Failed to send: \(error.localizedDescription)"
             agentState = isSessionActive ? .listening : .idle
+            speakError(error)
 
             // Stop streaming on error if we started it for this photo
             if startedStreamingForPhoto && glassesManager.isStreaming {
