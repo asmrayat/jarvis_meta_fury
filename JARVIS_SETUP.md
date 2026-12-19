@@ -35,6 +35,13 @@ app on an iPhone from a computer (with the free tool Sideloadly).
    Meta AI app. Jarvis then shows up under Meta AI → App connections → Developer mode apps.
 8. Continue with "In Jarvis" (step 9) below.
 
+**AltStore users: install and update from a source.** Every build is also published as a GitHub
+release, together with an AltStore source. Add it once in AltStore → **Sources** → **+**:
+
+    https://github.com/asmrayat/jarvis_meta_fury/releases/latest/download/source.json
+
+New builds then show up in AltStore as updates (My Apps → Update).
+
 Free Apple ID apps stop working after 7 days. Plug the phone in and click Start in Sideloadly
 again; you don't need to rebuild.
 
