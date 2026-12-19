@@ -7,39 +7,31 @@ name: Build Jarvis app
 #       https://github.com/<you>/<repo>/releases/latest/download/source.json
 #   - as a run artifact ("Jarvis-ipa"), for Sideloadly.
 #
-# No secrets are needed for personal use: without META_APP_ID the app is built for Meta's
-# Developer Mode (turn it on in the Meta AI app), which is what Meta recommends for testing.
+# No secrets are needed: without META_APP_ID the app is built for Meta's Developer Mode
+# (turn it on in the Meta AI app). Keys are typed in the app, never built in.
 #
-# Optional repository secrets (Settings → Secrets and variables → Actions → New repository secret):
-#   META_APP_ID        App ID from the Wearables Developer Center. Only for a registered app
-#                      (release channels); then META_CLIENT_TOKEN and APPLE_TEAM_ID are needed too.
-#   META_CLIENT_TOKEN  Client Token from the same page (the bare token, or AR|APP_ID|TOKEN)
-#   APPLE_TEAM_ID      Your Apple Team ID (Jarvis → ☰ → Settings → Glasses → Signing shows it)
+# Optional repository secrets (Settings → Secrets and variables → Actions):
 #   BUNDLE_ID          Defaults to com.<your-github-name>.jarvis
-#   GEMINI_API_KEY     optional  Only used if this repository is PRIVATE (otherwise anyone could
-#                                download the app file and read the key). You can always type the
-#                                key in the app instead.
+#   META_APP_ID        Only for an app registered in the Wearables Developer Center;
+#   META_CLIENT_TOKEN  then these two and APPLE_TEAM_ID are all needed.
+#   APPLE_TEAM_ID
 #
-# Cost: standard macOS runners are free for public repositories. Private repositories use your
-# monthly Actions allowance, and a macOS minute counts 10x, so a build can use a lot of it.
+# Cost: macOS runners are free for public repositories.
 
 on:
   workflow_dispatch:
     inputs:
       configuration:
-        description: "Debug (faster, safest) or Release (faster app, slower build)"
+        description: "Release (faster app) or Debug (faster build)"
         type: choice
-        options: [Debug, Release]
-        default: Debug
-# Started by hand (Actions → Build Jarvis app → Run workflow), so it only runs once your secrets
-# are in place and never uses minutes you didn't mean to spend.
+        options: [Release, Debug]
+        default: Release
 
 concurrency:
   group: build-jarvis-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  # Same Xcode as the project's CI (ci.yml).
   DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
 
 jobs:
@@ -52,32 +44,29 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Write config files from your secrets
+      - name: Write the build config
         env:
           META_APP_ID: ${{ secrets.META_APP_ID }}
           META_CLIENT_TOKEN: ${{ secrets.META_CLIENT_TOKEN }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           BUNDLE_ID: ${{ secrets.BUNDLE_ID }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          REPO_IS_PRIVATE: ${{ github.event.repository.private }}
         run: |
           set -euo pipefail
+          TOKEN=""
           if [ -z "${META_APP_ID}" ]; then
-            echo "Building for Meta Developer Mode (no META_APP_ID secret)."
-            TOKEN=""
+            echo "Building for Meta Developer Mode."
           elif [ -z "${META_CLIENT_TOKEN}" ]; then
             echo "::error::META_APP_ID is set but META_CLIENT_TOKEN isn't. Add it, or delete META_APP_ID to build for Developer Mode."
             exit 1
-          fi
-          if [ -z "${BUNDLE_ID}" ]; then
-            owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9-')
-            BUNDLE_ID="com.${owner}.jarvis"
-          fi
-          if [ -n "${META_APP_ID}" ]; then
+          else
             case "${META_CLIENT_TOKEN}" in
               AR\|*) TOKEN="${META_CLIENT_TOKEN}" ;;
               *)     TOKEN="AR|${META_APP_ID}|${META_CLIENT_TOKEN}" ;;
             esac
+          fi
+          if [ -z "${BUNDLE_ID}" ]; then
+            owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9-')
+            BUNDLE_ID="com.${owner}.jarvis"
           fi
           {
             echo "DEVELOPMENT_TEAM = ${APPLE_TEAM_ID}"
@@ -86,22 +75,9 @@ jobs:
             echo "CLIENT_TOKEN = ${TOKEN}"
             echo "APP_LINK_URL_SCHEME = jarvis"
           } > Config.xcconfig
-          cp OpenVision/Config/Config.swift.example OpenVision/Config/Config.swift
-          if [ -n "${GEMINI_API_KEY}" ]; then
-            if [ "${REPO_IS_PRIVATE}" = "true" ]; then
-              /usr/bin/sed -i '' "s|static let defaultGeminiAPIKey = \"\"|static let defaultGeminiAPIKey = \"${GEMINI_API_KEY}\"|" OpenVision/Config/Config.swift
-              echo "Gemini key built in (private repository)."
-            else
-              echo "::warning::GEMINI_API_KEY was NOT built in: this repository is public, so anyone could read it from the app file. Type the key in Jarvis → ☰ → Settings → AI Backend → Gemini Live instead."
-            fi
-          fi
           echo "Bundle ID: ${BUNDLE_ID}"
-          if [ -n "${META_APP_ID}" ] && [ -z "${APPLE_TEAM_ID}" ]; then
-            echo "::warning::META_APP_ID is set but APPLE_TEAM_ID isn't. Registered apps need the Team ID (Jarvis → ☰ → Settings → Glasses → Signing shows it). For personal use, delete META_APP_ID to use Developer Mode instead."
-          fi
 
       - name: Generate the Xcode project
-        # Jarvis adds new source files, so the project is regenerated from project.yml.
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
@@ -109,7 +85,7 @@ jobs:
           xcodegen generate
 
       - name: Make sure the Metal toolchain is installed
-        # Needed to compile the on-device AI (MLX) shaders.
+        # Needed to compile the natural voice (MLX) shaders.
         run: |
           xcodebuild -version
           if xcrun metal --version >/dev/null 2>&1; then
@@ -122,18 +98,17 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .spm
-          key: spm-${{ runner.os }}-${{ hashFiles('project.yml') }}
-          restore-keys: spm-${{ runner.os }}-
+          key: spm-jarvis-${{ runner.os }}-${{ hashFiles('project.yml') }}
+          restore-keys: spm-jarvis-${{ runner.os }}-
 
       - name: Build
-        # Unsigned on purpose: Sideloadly signs it with your Apple ID when it installs it.
-        # The two -skip flags approve MLX's build plugin and Swift macros (Xcode asks a human).
+        # Unsigned on purpose: AltStore or Sideloadly signs it with your Apple ID when installing.
         run: |
           set -o pipefail
           xcodebuild build \
-            -project OpenVision.xcodeproj \
-            -scheme OpenVision \
-            -configuration "${{ inputs.configuration || 'Debug' }}" \
+            -project Jarvis.xcodeproj \
+            -scheme Jarvis \
+            -configuration "${{ inputs.configuration || 'Release' }}" \
             -destination 'generic/platform=iOS' \
             -clonedSourcePackagesDirPath .spm \
             -derivedDataPath DerivedData \
@@ -168,8 +143,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish release + AltStore source
-        # Each build becomes a release (Jarvis.ipa + source.json). AltStore reads the source from
-        # the LATEST release, so the source address never changes.
+        # AltStore reads the source from the LATEST release, so the source address never changes.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -184,8 +158,6 @@ jobs:
             --latest
           {
             echo "### AltStore source"
-            echo ""
-            echo "Add this in AltStore → Sources → + (once):"
             echo ""
             echo "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/source.json"
           } >> "$GITHUB_STEP_SUMMARY"

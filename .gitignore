@@ -16,7 +16,6 @@ DerivedData/
 
 # Config files with secrets (use .example versions)
 Config.xcconfig
-OpenVision/Config/Config.swift
 
 # CocoaPods
 Pods/
@@ -69,3 +68,6 @@ fabric.properties
 
 # Claude Code
 .claude/
+
+# Swift packages checked out by the build
+.spm/

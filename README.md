@@ -1,36 +1,34 @@
-# Jarvis for Meta glasses
+# Jarvis
 
-An iPhone voice assistant for Meta AI glasses (Meta Fury, Ray-Ban Meta, Oakley Meta).
-Say **"Hey Jarvis"** and ask anything. Jarvis can see through the glasses camera, remember things
-you tell it, and answer out loud through the glasses.
+A voice assistant for Meta AI glasses (Meta Fury, Ray-Ban Meta, Oakley Meta) and iPhone.
 
-## What it does
+Say **"Hey Jarvis"** and talk.
 
-- **"Hey Jarvis"** wake word (also just "Jarvis", "Okay Jarvis")
-- **Sees what you see:** "Jarvis, take a photo and tell me what you see", or live video
-- **Remembers:** "Jarvis, remember that my car is on level 3", and later "where did I park?"
-- **Free AI options:** ChatGPT sign-in (no API key), a free Google Gemini key, or on-device models
-- **Productivity:** timers, reminders, calendar, notes, meeting notes, web search
-- **Private options:** on-device speech, face recognition and AI models
+- **Gemini Live** (default). Natural voice and very fast replies, and you can talk over it. It can look through the glasses camera while you talk. It needs a free key from Google AI Studio.
+- **ChatGPT**. Sign in with your ChatGPT Plus or Pro plan, no API key needed. A natural on-device voice (Kokoro) reads the answers aloud, sentence by sentence as they arrive.
+- **Memory**. Say "Jarvis, remember that my car is on level 3", then later ask "Where did I park?" Say "What do you remember?" to hear the list, or "Forget that" to remove the last one.
+- **Glasses**. Jarvis uses the glasses' mic, speakers and camera. You can say "What am I looking at?"
 
-## Get it on your iPhone
+## Install
 
-There's no Mac needed. GitHub builds the app (**Actions → Build Jarvis app → Run workflow**),
-and you install it from a Windows PC or Mac with Sideloadly.
+See [JARVIS_SETUP.md](JARVIS_SETUP.md). You don't need a Mac or Xcode: GitHub builds the app and AltStore installs it.
 
-Full step-by-step guide: **[JARVIS_SETUP.md](JARVIS_SETUP.md)**
+## Project layout
 
-## Voice commands
+```
+Jarvis/
+  App/        entry point
+  Assistant/  the conversation (wake word → answer → follow-up)
+  Audio/      one audio engine for mic + speaker, "Hey Jarvis" listener
+  Brains/     Gemini Live, ChatGPT, web search
+  Speech/     natural on-device voice + Apple voice fallback
+  Glasses/    Meta Wearables SDK (camera, registration)
+  Core/       settings, memory, persona
+  UI/         home, settings, memory, onboarding
+Vendor/       on-device voice engine (Kokoro)
+```
 
-| Say | What happens |
-|---|---|
-| "Hey Jarvis, what's the capital of Japan?" | Answers out loud |
-| "Jarvis, take a photo and tell me what you see" | Looks through the glasses camera |
-| "Hey Jarvis, start video stream" | Live video mode |
-| "Jarvis, remember that …" / "remember this" | Saves to memory |
-| "Jarvis, what do you remember?" / "forget that" | Lists / deletes memories |
-| "Hey Jarvis, set a timer for 10 minutes" | Timers, reminders, calendar |
-| "Jarvis, stop" | Stops talking |
+The Xcode project is generated from `project.yml` with XcodeGen.
 
 ## License
 

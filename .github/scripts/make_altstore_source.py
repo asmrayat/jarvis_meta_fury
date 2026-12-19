@@ -44,7 +44,7 @@ def main():
     owner = os.environ.get("GITHUB_REPOSITORY_OWNER", "")
     website = f"https://github.com/{repo}" if repo else ""
     icon = (f"https://raw.githubusercontent.com/{repo}/main/"
-            "OpenVision/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png") if repo else ""
+            "Jarvis/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png") if repo else ""
 
     # Every "...UsageDescription" key in Info.plist is a privacy permission AltStore verifies.
     privacy = {k: v for k, v in info.items() if k.endswith("UsageDescription") and isinstance(v, str) and v}
@@ -60,7 +60,7 @@ def main():
         "description": "Jarvis: say \"Hey Jarvis\" to ask questions, see through your Meta glasses camera and remember things.",
         "iconURL": icon,
         "website": website,
-        "tintColor": "29D978",
+        "tintColor": "4DC7FF",
         "apps": [
             {
                 "name": "Jarvis",
@@ -69,11 +69,11 @@ def main():
                 "subtitle": "Hey Jarvis, for your Meta glasses",
                 "localizedDescription": (
                     "Voice assistant for Meta AI glasses (Meta Fury, Ray-Ban Meta, Oakley Meta). "
-                    "Say \"Hey Jarvis\", ask anything, take a photo through the glasses, and ask it to "
-                    "remember things. Works with ChatGPT sign-in, a free Gemini key or on-device models."
+                    "Say \"Hey Jarvis\", talk naturally, let it look through the glasses camera, and ask it to "
+                    "remember things. Works with a free Gemini key or your ChatGPT sign-in."
                 ),
                 "iconURL": icon,
-                "tintColor": "29D978",
+                "tintColor": "4DC7FF",
                 "category": "utilities",
                 "screenshots": [],
                 "versions": [
