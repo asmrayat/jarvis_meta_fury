@@ -1,0 +1,160 @@
+name: Build Jarvis app
+
+# Builds Jarvis on GitHub's own Macs, so you don't need a Mac or Xcode.
+# The result is an UNSIGNED Jarvis.ipa (under "Artifacts" on the run's page). Install it on your
+# iPhone with Sideloadly (Windows or Mac), which signs it with your Apple ID.
+#
+# Repository secrets used (Settings → Secrets and variables → Actions → New repository secret):
+#   META_APP_ID        required  App ID from the Meta Wearables Developer Center
+#   META_CLIENT_TOKEN  required  Client Token from the same page (the bare token, or AR|APP_ID|TOKEN)
+#   APPLE_TEAM_ID      optional  Your Apple Team ID. First build: leave it out, install, then copy it
+#                                from Jarvis → Settings → Glasses → Signing, add it here, and rebuild.
+#   BUNDLE_ID          optional  Defaults to com.<your-github-name>.jarvis
+#   GEMINI_API_KEY     optional  Only used if this repository is PRIVATE (otherwise anyone could
+#                                download the app file and read the key). You can always type the
+#                                key in the app instead.
+#
+# Cost: standard macOS runners are free for public repositories. Private repositories use your
+# monthly Actions allowance, and a macOS minute counts 10x, so a build can use a lot of it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: "Debug (faster, safest) or Release (faster app, slower build)"
+        type: choice
+        options: [Debug, Release]
+        default: Debug
+# Started by hand (Actions → Build Jarvis app → Run workflow), so it only runs once your secrets
+# are in place and never uses minutes you didn't mean to spend.
+
+concurrency:
+  group: build-jarvis-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Same Xcode as the project's CI (ci.yml).
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+
+jobs:
+  ipa:
+    name: Build Jarvis.ipa (unsigned)
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Write config files from your secrets
+        env:
+          META_APP_ID: ${{ secrets.META_APP_ID }}
+          META_CLIENT_TOKEN: ${{ secrets.META_CLIENT_TOKEN }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          BUNDLE_ID: ${{ secrets.BUNDLE_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          REPO_IS_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          set -euo pipefail
+          if [ -z "${META_APP_ID}" ] || [ -z "${META_CLIENT_TOKEN}" ]; then
+            echo "::error::Add the META_APP_ID and META_CLIENT_TOKEN repository secrets first (Settings → Secrets and variables → Actions)."
+            exit 1
+          fi
+          if [ -z "${BUNDLE_ID}" ]; then
+            owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9-')
+            BUNDLE_ID="com.${owner}.jarvis"
+          fi
+          case "${META_CLIENT_TOKEN}" in
+            AR\|*) TOKEN="${META_CLIENT_TOKEN}" ;;
+            *)     TOKEN="AR|${META_APP_ID}|${META_CLIENT_TOKEN}" ;;
+          esac
+          {
+            echo "DEVELOPMENT_TEAM = ${APPLE_TEAM_ID}"
+            echo "PRODUCT_BUNDLE_IDENTIFIER = ${BUNDLE_ID}"
+            echo "META_APP_ID = ${META_APP_ID}"
+            echo "CLIENT_TOKEN = ${TOKEN}"
+            echo "APP_LINK_URL_SCHEME = jarvis"
+          } > Config.xcconfig
+          cp OpenVision/Config/Config.swift.example OpenVision/Config/Config.swift
+          if [ -n "${GEMINI_API_KEY}" ]; then
+            if [ "${REPO_IS_PRIVATE}" = "true" ]; then
+              /usr/bin/sed -i '' "s|static let defaultGeminiAPIKey = \"\"|static let defaultGeminiAPIKey = \"${GEMINI_API_KEY}\"|" OpenVision/Config/Config.swift
+              echo "Gemini key built in (private repository)."
+            else
+              echo "::warning::GEMINI_API_KEY was NOT built in: this repository is public, so anyone could read it from the app file. Type the key in Jarvis → Settings → AI Backend → Gemini Live instead."
+            fi
+          fi
+          echo "Bundle ID: ${BUNDLE_ID}"
+          if [ -z "${APPLE_TEAM_ID}" ]; then
+            echo "::warning::No APPLE_TEAM_ID yet. Install this build, copy the Team ID from Jarvis → Settings → Glasses → Signing, add it as a secret, and rebuild (the glasses camera needs it)."
+          fi
+
+      - name: Generate the Xcode project
+        # Jarvis adds new source files, so the project is regenerated from project.yml.
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen generate
+
+      - name: Make sure the Metal toolchain is installed
+        # Needed to compile the on-device AI (MLX) shaders.
+        run: |
+          xcodebuild -version
+          if xcrun metal --version >/dev/null 2>&1; then
+            echo "Metal toolchain already installed."
+          else
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+
+      - name: Cache Swift packages
+        uses: actions/cache@v6
+        with:
+          path: .spm
+          key: spm-${{ runner.os }}-${{ hashFiles('project.yml') }}
+          restore-keys: spm-${{ runner.os }}-
+
+      - name: Build
+        # Unsigned on purpose: Sideloadly signs it with your Apple ID when it installs it.
+        # The two -skip flags approve MLX's build plugin and Swift macros (Xcode asks a human).
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project OpenVision.xcodeproj \
+            -scheme OpenVision \
+            -configuration "${{ inputs.configuration || 'Debug' }}" \
+            -destination 'generic/platform=iOS' \
+            -clonedSourcePackagesDirPath .spm \
+            -derivedDataPath DerivedData \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= \
+          | xcbeautify --renderer github-actions
+
+      - name: Package Jarvis.ipa
+        run: |
+          set -euo pipefail
+          APP=$(find DerivedData/Build/Products -maxdepth 2 -name "*.app" -path "*-iphoneos/*" | head -1)
+          if [ -z "${APP}" ]; then echo "::error::No .app was built"; exit 1; fi
+          echo "Packaging ${APP}"
+          rm -rf Payload Jarvis.ipa
+          mkdir Payload
+          cp -R "${APP}" Payload/
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent Payload Jarvis.ipa
+          ls -lh Jarvis.ipa
+
+      - name: Upload Jarvis.ipa
+        uses: actions/upload-artifact@v7
+        with:
+          name: Jarvis-ipa
+          path: Jarvis.ipa
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: xcodebuild-logs
+          path: DerivedData/Logs/Build/*.xcactivitylog
+          if-no-files-found: ignore
