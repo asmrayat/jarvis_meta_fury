@@ -33,8 +33,9 @@ final class GeminiLiveClient: ObservableObject {
     /// The session closed by itself (reason for the user, if any).
     var onEnded: ((String?) -> Void)?
 
-    /// Free-tier native-audio Live model.
-    static let model = "models/gemini-2.5-flash-native-audio-preview-12-2025"
+    /// Google's current Live model (free tier). If Google retires it, connect() finds the newest
+    /// live model on the account by itself and remembers it.
+    static let defaultModel = "gemini-3.8-live"
     private static let endpoint = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 
     private var socket: URLSessionWebSocketTask?
@@ -47,6 +48,8 @@ final class GeminiLiveClient: ObservableObject {
     private var replyStartedThisTurn = false
     private var skipRestOfTurn = false
     private var lastImageSent = Date.distantPast
+    /// Bumped by disconnect(), so a connect still in progress gives up.
+    private var sessionEpoch = 0
 
     private init() {}
 
@@ -58,7 +61,7 @@ final class GeminiLiveClient: ObservableObject {
         if state == .ready { return }
         if state == .connecting {
             // Already connecting (e.g. started when the wake word was heard): wait for it.
-            for _ in 0..<100 where state == .connecting {
+            for _ in 0..<200 where state == .connecting {
                 try await Task.sleep(nanoseconds: 100_000_000)
             }
             if state == .ready { return }
@@ -67,7 +70,76 @@ final class GeminiLiveClient: ObservableObject {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { throw GeminiError.noKey }
         state = .connecting
+        sessionEpoch += 1
+        let epoch = sessionEpoch
 
+        let settings = JarvisSettings.shared
+        var model = settings.geminiModel.isEmpty ? Self.defaultModel : settings.geminiModel
+        var basicSetup = false
+        var searchedModels = false
+        var lastReason: String?
+
+        for _ in 0..<3 {
+            guard epoch == sessionEpoch else { throw GeminiError.cancelled }
+            do {
+                try await openSession(key: key, model: model, voice: voice, basic: basicSetup)
+                guard epoch == sessionEpoch else {
+                    close()
+                    throw GeminiError.cancelled
+                }
+                state = .ready
+                print("[Gemini] Connected to \(model)\(basicSetup ? " (basic setup)" : "")")
+                return
+            } catch GeminiError.cancelled {
+                throw GeminiError.cancelled
+            } catch {
+                // Disconnected while connecting: stop quietly.
+                guard epoch == sessionEpoch else { throw GeminiError.cancelled }
+                let reason: String?
+                if let geminiError = error as? GeminiError, case .setupFailed(let text) = geminiError {
+                    reason = text
+                } else {
+                    reason = error.localizedDescription
+                }
+                lastReason = reason
+                print("[Gemini] Setup failed with \(model): \(reason ?? "no reason given")")
+                let lower = (reason ?? "").lowercased()
+                if Self.isKeyProblem(lower) {
+                    state = .failed(GeminiError.badKey.errorDescription ?? "")
+                    throw GeminiError.badKey
+                }
+                if Self.isQuotaProblem(lower) {
+                    state = .failed(GeminiError.quota.errorDescription ?? "")
+                    throw GeminiError.quota
+                }
+                if Self.isOffline(lower) { break }
+                // The model may have been retired: ask Google which live models this key can use.
+                if !searchedModels && (reason == nil || Self.isModelProblem(lower)) {
+                    searchedModels = true
+                    if let found = await Self.findLiveModel(key: key), found != model {
+                        print("[Gemini] Switching to \(found)")
+                        model = found
+                        settings.geminiModel = found
+                        continue
+                    }
+                }
+                // Something in the setup may not be accepted any more: retry with the basics only.
+                if !basicSetup && (reason == nil || Self.isSetupProblem(lower)) {
+                    basicSetup = true
+                    continue
+                }
+                break
+            }
+        }
+        guard epoch == sessionEpoch else { throw GeminiError.cancelled }
+        let error = GeminiError.setupFailed(lastReason)
+        state = .failed(error.errorDescription ?? "Couldn't start Gemini.")
+        throw error
+    }
+
+    /// Open the socket and send the setup; returns once Gemini confirms it.
+    private func openSession(key: String, model: String, voice: String, basic: Bool) async throws {
+        close()
         var components = URLComponents(string: Self.endpoint)!
         components.queryItems = [URLQueryItem(name: "key", value: key)]
         let configuration = URLSessionConfiguration.default
@@ -81,25 +153,27 @@ final class GeminiLiveClient: ObservableObject {
         startReceiving(task)
 
         do {
-            try await send(setupMessage(voice: voice))
-            for _ in 0..<60 where !setupDone {
-                if socket == nil { break }
-                try await Task.sleep(nanoseconds: 100_000_000)
-            }
-            guard setupDone, socket != nil else { throw GeminiError.setupFailed(closeReason(task)) }
-            uplink.attach(task)
-            state = .ready
-            print("[Gemini] Connected")
+            try await send(setupMessage(model: model, voice: voice, basic: basic))
         } catch {
-            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            let reason = closeReason(task) ?? error.localizedDescription
             close()
-            state = .failed(message)
-            throw error
+            throw GeminiError.setupFailed(reason)
         }
+        for _ in 0..<80 where !setupDone {
+            if socket !== task { break }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard setupDone, socket === task else {
+            let reason = closeReason(task)
+            if socket === task { close() }
+            throw GeminiError.setupFailed(reason ?? (setupDone ? nil : "Gemini didn't answer in time."))
+        }
+        uplink.attach(task)
     }
 
     func disconnect() {
         guard socket != nil || state != .idle else { return }
+        sessionEpoch += 1
         setMicStreaming(false)
         close()
         state = .idle
@@ -169,7 +243,9 @@ final class GeminiLiveClient: ObservableObject {
 
     // MARK: - Setup
 
-    private func setupMessage(voice: String) -> [String: Any] {
+    /// The session setup. `basic` leaves out everything optional, in case Google stops accepting
+    /// part of it.
+    private func setupMessage(model: String, voice: String, basic: Bool) -> [String: Any] {
         let tools = "You can search the web with Google for anything current. Call the memory tool with action save when the user asks you to remember or not forget something, and with action forget when they ask you to forget it. If the user asks you to look at something, describe the latest camera image you received; if you have none, say you can't see anything yet."
         let memoryTool: [String: Any] = [
             "name": "memory",
@@ -183,35 +259,40 @@ final class GeminiLiveClient: ObservableObject {
                 ],
                 "required": ["action"],
             ],
+            // Answer only after the tool has run (newer models default to not waiting).
+            "behavior": "BLOCKING",
         ]
-        return [
-            "setup": [
-                "model": Self.model,
-                "generationConfig": [
-                    "responseModalities": ["AUDIO"],
-                    "speechConfig": ["voiceConfig": ["prebuiltVoiceConfig": ["voiceName": voice]]],
-                    "thinkingConfig": ["thinkingBudget": 0],
-                ],
-                "systemInstruction": ["parts": [["text": Persona.instructions(camera: true, tools: tools)]]],
-                "realtimeInputConfig": [
-                    "automaticActivityDetection": [
-                        "disabled": false,
-                        "startOfSpeechSensitivity": "START_SENSITIVITY_HIGH",
-                        "endOfSpeechSensitivity": "END_SENSITIVITY_LOW",
-                        "prefixPaddingMs": 40,
-                        "silenceDurationMs": 500,
-                    ],
-                    "activityHandling": "START_OF_ACTIVITY_INTERRUPTS",
-                    "turnCoverage": "TURN_INCLUDES_ALL_INPUT",
-                ],
-                "inputAudioTranscription": [String: Any](),
-                "outputAudioTranscription": [String: Any](),
-                "tools": [
-                    ["googleSearch": [String: Any]()],
-                    ["functionDeclarations": [memoryTool]],
-                ],
-            ],
+        var generation: [String: Any] = ["responseModalities": ["AUDIO"]]
+        if !basic {
+            let speech: [String: Any] = ["voiceConfig": ["prebuiltVoiceConfig": ["voiceName": voice]]]
+            generation["speechConfig"] = speech
+        }
+        var setup: [String: Any] = [
+            "model": "models/\(model)",
+            "generationConfig": generation,
+            "systemInstruction": ["parts": [["text": Persona.instructions(camera: true, tools: basic ? "" : tools)]]],
+            "inputAudioTranscription": [String: Any](),
+            "outputAudioTranscription": [String: Any](),
         ]
+        if !basic {
+            let detection: [String: Any] = [
+                "disabled": false,
+                "startOfSpeechSensitivity": "START_SENSITIVITY_HIGH",
+                "endOfSpeechSensitivity": "END_SENSITIVITY_LOW",
+                "prefixPaddingMs": 40,
+                "silenceDurationMs": 500,
+            ]
+            let realtime: [String: Any] = [
+                "automaticActivityDetection": detection,
+                "activityHandling": "START_OF_ACTIVITY_INTERRUPTS",
+            ]
+            let search: [String: Any] = ["googleSearch": [String: Any]()]
+            let functions: [String: Any] = ["functionDeclarations": [memoryTool]]
+            let toolList: [[String: Any]] = [search, functions]
+            setup["realtimeInputConfig"] = realtime
+            setup["tools"] = toolList
+        }
+        return ["setup": setup]
     }
 
     // MARK: - Sending / receiving
@@ -219,7 +300,8 @@ final class GeminiLiveClient: ObservableObject {
     private func send(_ object: [String: Any]) async throws {
         guard let socket else { throw GeminiError.notConnected }
         let data = try JSONSerialization.data(withJSONObject: object)
-        try await socket.send(.data(data))
+        // Text frames, as Google's own SDKs send.
+        try await socket.send(.string(String(decoding: data, as: UTF8.self)))
     }
 
     private func startReceiving(_ task: URLSessionWebSocketTask) {
@@ -332,20 +414,99 @@ final class GeminiLiveClient: ObservableObject {
     }
 
     private func handleClosed(_ task: URLSessionWebSocketTask) {
-        guard task === socket || !setupDone else { return }
+        guard task === socket else { return }
         let reason = closeReason(task)
         let wasReady = state == .ready
         setMicStreaming(false)
         close()
-        state = wasReady ? .idle : .failed(reason ?? "Couldn't connect to Gemini.")
-        if wasReady { onEnded?(reason) }
+        // While connecting, connect() reports the failure itself.
+        if wasReady {
+            state = .idle
+            onEnded?(Self.friendly(reason))
+        }
     }
 
-    /// A readable reason from the server's close frame (e.g. a rejected API key).
+    /// The server's reason for closing, if it gave one.
     private func closeReason(_ task: URLSessionWebSocketTask) -> String? {
-        guard let data = task.closeReason, let text = String(data: data, encoding: .utf8), !text.isEmpty else { return nil }
-        if text.lowercased().contains("api key") { return "Your Gemini key was rejected. Check it in Settings." }
-        return text
+        if let data = task.closeReason, let text = String(data: data, encoding: .utf8),
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return text
+        }
+        if task.closeCode != .invalid { return "Connection closed (code \(task.closeCode.rawValue))." }
+        return nil
+    }
+
+    /// A short reason for the user.
+    private static func friendly(_ reason: String?) -> String? {
+        guard let reason else { return nil }
+        let lower = reason.lowercased()
+        if isKeyProblem(lower) { return GeminiError.badKey.errorDescription }
+        if isQuotaProblem(lower) { return GeminiError.quota.errorDescription }
+        return "Gemini ended the conversation: \(String(reason.prefix(140)))"
+    }
+
+    // MARK: - Reading Google's errors
+
+    private static func isKeyProblem(_ lower: String) -> Bool {
+        ["api key", "api_key", "permission denied", "permission_denied", "unauthenticated", "invalid key"].contains { lower.contains($0) }
+    }
+
+    private static func isQuotaProblem(_ lower: String) -> Bool {
+        ["quota", "resource_exhausted", "resource exhausted", "rate limit", "too many requests"].contains { lower.contains($0) }
+    }
+
+    private static func isOffline(_ lower: String) -> Bool {
+        ["offline", "not connected to the internet", "network connection was lost", "could not be found", "timed out"].contains { lower.contains($0) }
+    }
+
+    private static func isModelProblem(_ lower: String) -> Bool {
+        ["not found", "listmodels", "bidigeneratecontent", "is not supported", "unknown model", "deprecated",
+         "no longer available", "shut down", "retired", "model"].contains { lower.contains($0) }
+    }
+
+    private static func isSetupProblem(_ lower: String) -> Bool {
+        ["invalid", "unknown name", "cannot find field", "not supported", "unsupported", "bad request",
+         "code 1007", "code 1008"].contains { lower.contains($0) }
+    }
+
+    /// The best Live model this key can use: the newest "live" model, skipping translation,
+    /// transcription and slower "extended thinking" ones.
+    nonisolated static func findLiveModel(key: String) async -> String? {
+        guard var components = URLComponents(string: "https://generativelanguage.googleapis.com/v1beta/models") else { return nil }
+        components.queryItems = [URLQueryItem(name: "key", value: key), URLQueryItem(name: "pageSize", value: "1000")]
+        guard let url = components.url,
+              let result = try? await URLSession.shared.data(from: url) else { return nil }
+        let (data, response) = result
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let models = json["models"] as? [[String: Any]] else { return nil }
+        var bestName: String?
+        var bestScore = -Double.infinity
+        for model in models {
+            guard let fullName = model["name"] as? String,
+                  let methods = model["supportedGenerationMethods"] as? [String],
+                  methods.contains("bidiGenerateContent") else { continue }
+            let name = fullName.hasPrefix("models/") ? String(fullName.dropFirst("models/".count)) : fullName
+            guard let score = liveModelScore(name), score > bestScore else { continue }
+            bestScore = score
+            bestName = name
+        }
+        return bestName
+    }
+
+    nonisolated static func liveModelScore(_ name: String) -> Double? {
+        let lower = name.lowercased()
+        guard lower.contains("live") || lower.contains("native-audio") else { return nil }
+        for unwanted in ["translate", "transcribe", "extended", "thinking", "tts", "image", "embedding"] where lower.contains(unwanted) {
+            return nil
+        }
+        var score = 0.0
+        if let range = lower.range(of: #"\d+(\.\d+)?"#, options: .regularExpression), let version = Double(lower[range]) {
+            score = version * 10
+        }
+        if lower.contains("preview") || lower.contains("exp") { score -= 1 }
+        if lower.contains("lite") { score -= 2 }
+        return score
     }
 
     /// Joins transcription fragments that may overlap.
@@ -364,13 +525,26 @@ final class GeminiLiveClient: ObservableObject {
 enum GeminiError: LocalizedError {
     case noKey
     case notConnected
+    case badKey
+    case quota
+    case cancelled
     case setupFailed(String?)
 
     var errorDescription: String? {
         switch self {
-        case .noKey: return "Add your free Gemini key in Settings."
-        case .notConnected: return "Gemini isn't connected."
-        case .setupFailed(let reason): return reason ?? "Couldn't start Gemini. Check your key and internet connection."
+        case .noKey:
+            return "Add your free Gemini key in Settings."
+        case .notConnected:
+            return "Gemini isn't connected."
+        case .badKey:
+            return "Your Gemini key was rejected. Check it in Settings, or make a new one at aistudio.google.com."
+        case .quota:
+            return "Gemini's free limit is used up for now. Try again in a while, or switch to ChatGPT in Settings."
+        case .cancelled:
+            return "Cancelled."
+        case .setupFailed(let reason):
+            guard let reason else { return "Couldn't reach Gemini. Check your internet connection." }
+            return "Couldn't start Gemini: \(String(reason.prefix(160)))"
         }
     }
 }
@@ -412,6 +586,6 @@ final class GeminiUplink: @unchecked Sendable {
             "realtimeInput": ["audio": ["mimeType": "audio/pcm;rate=16000", "data": chunk.base64EncodedString()]],
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: message) else { return }
-        socket.send(.data(data)) { _ in }
+        socket.send(.string(String(decoding: data, as: UTF8.self))) { _ in }
     }
 }

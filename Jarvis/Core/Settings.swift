@@ -73,6 +73,8 @@ final class JarvisSettings: ObservableObject {
     @Published var naturalVoice: String { didSet { defaults.set(naturalVoice, forKey: Keys.naturalVoice) } }
     @Published var wakeWordEnabled: Bool { didSet { defaults.set(wakeWordEnabled, forKey: Keys.wakeWord) } }
     @Published var chatGPTModel: String { didSet { defaults.set(chatGPTModel, forKey: Keys.chatGPTModel) } }
+    /// The Gemini Live model found to work, when Google retires the default one. Empty = default.
+    @Published var geminiModel: String { didSet { defaults.set(geminiModel, forKey: Keys.geminiModel) } }
     @Published var hasOnboarded: Bool { didSet { defaults.set(hasOnboarded, forKey: Keys.onboarded) } }
     @Published var geminiKey: String { didSet { Keychain.set(geminiKey, account: Keys.geminiKey) } }
 
@@ -87,6 +89,7 @@ final class JarvisSettings: ObservableObject {
         static let naturalVoice = "jarvis.naturalVoice"
         static let wakeWord = "jarvis.wakeWord"
         static let chatGPTModel = "jarvis.chatGPTModel"
+        static let geminiModel = "jarvis.geminiModel"
         static let onboarded = "jarvis.onboarded"
         static let geminiKey = "geminiKey"
     }
@@ -99,6 +102,7 @@ final class JarvisSettings: ObservableObject {
         naturalVoice = d.string(forKey: Keys.naturalVoice) ?? "bm_george"
         wakeWordEnabled = d.object(forKey: Keys.wakeWord) as? Bool ?? true
         chatGPTModel = d.string(forKey: Keys.chatGPTModel) ?? ""
+        geminiModel = d.string(forKey: Keys.geminiModel) ?? ""
         hasOnboarded = d.bool(forKey: Keys.onboarded)
         geminiKey = Keychain.get(account: Keys.geminiKey) ?? ""
     }

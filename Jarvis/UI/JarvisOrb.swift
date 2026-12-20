@@ -105,3 +105,39 @@ private struct OrbRings: View {
         }
     }
 }
+
+/// A thin ring around Jarvis that grows with your voice: proof the microphone is hearing you.
+struct MicLevelRing: View {
+    @ObservedObject var meter: MicMeter
+    var active: Bool
+
+    var body: some View {
+        let level = active ? CGFloat(meter.level) : 0
+        Circle()
+            .stroke(Theme.accent.opacity(active ? 0.25 + 0.5 * Double(level) : 0), lineWidth: 3)
+            .frame(width: 188, height: 188)
+            .scaleEffect(1 + level * 0.2)
+            .animation(.easeOut(duration: 0.1), value: meter.level)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A horizontal microphone level bar (for the settings screen's microphone test).
+struct MicLevelBar: View {
+    @ObservedObject var meter: MicMeter
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.08))
+                Capsule()
+                    .fill(Theme.accent)
+                    .frame(width: max(6, proxy.size.width * CGFloat(meter.level)))
+                    .animation(.easeOut(duration: 0.1), value: meter.level)
+            }
+        }
+        .frame(height: 8)
+        .accessibilityHidden(true)
+    }
+}

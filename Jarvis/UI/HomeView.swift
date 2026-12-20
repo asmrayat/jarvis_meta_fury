@@ -22,7 +22,10 @@ struct HomeView: View {
                 Button {
                     assistant.tapOrb()
                 } label: {
-                    JarvisOrb(phase: assistant.phase, speaking: assistant.liveSpeaking)
+                    ZStack {
+                        MicLevelRing(meter: audio.meter, active: hearing)
+                        JarvisOrb(phase: assistant.phase, speaking: assistant.liveSpeaking)
+                    }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(orbAccessibilityLabel)
@@ -55,7 +58,7 @@ struct HomeView: View {
                 Text("Jarvis")
                     .font(.system(size: 28, weight: .bold, design: .rounded))
                     .foregroundStyle(Theme.text)
-                Text(settings.brain.title)
+                Text(assistant.activeBrain.title)
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(Theme.secondary)
             }
@@ -103,7 +106,38 @@ struct HomeView: View {
                 .font(.subheadline)
                 .foregroundStyle(Theme.secondary)
                 .multilineTextAlignment(.center)
+            if assistant.phase == .ready && !wake.heard.isEmpty {
+                // What the wake-word listener is hearing, so you can see it works.
+                Text("“\(wake.heard)”")
+                    .font(.footnote)
+                    .italic()
+                    .foregroundStyle(Theme.secondary.opacity(0.8))
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
+            if let problem = listeningProblem {
+                Label(problem, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.warning)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 4)
+            }
         }
+    }
+
+    /// The microphone is on and Jarvis is listening (to the wake word, a request, or live).
+    private var hearing: Bool {
+        switch assistant.phase {
+        case .ready, .listening: return true
+        case .live: return !assistant.liveSpeaking
+        default: return false
+        }
+    }
+
+    /// Why Jarvis can't hear, if it can't.
+    private var listeningProblem: String? {
+        guard assistant.phase == .ready || assistant.phase == .listening else { return nil }
+        return audio.problem ?? wake.problem
     }
 
     private var title: String {

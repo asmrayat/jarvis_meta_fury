@@ -317,14 +317,47 @@ struct GlassesSection: View {
 
 struct ListeningSection: View {
     @ObservedObject private var settings = JarvisSettings.shared
+    @ObservedObject private var audio = AudioHub.shared
+    @ObservedObject private var wake = Assistant.shared.wake
 
     var body: some View {
         SettingsCard(title: "Listening", icon: "ear") {
             Toggle(isOn: $settings.wakeWordEnabled) {
                 Text("Wake up on “Hey Jarvis”").foregroundStyle(Theme.text)
             }
-            HintText("Listening for the wake word happens on your iPhone. Nothing is sent anywhere until you say it.")
+
+            // Microphone test: the bar moves when Jarvis hears sound, and the words show up.
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Microphone").foregroundStyle(Theme.text)
+                    Spacer()
+                    Text(audio.inputName.isEmpty ? "Not started" : audio.inputName)
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                }
+                MicLevelBar(meter: audio.meter)
+                Text(heardLine)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.secondary)
+                    .lineLimit(2)
+            }
+
+            if let problem = audio.problem ?? wake.problem {
+                Text(problem)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HintText(wake.engineName == "online"
+                     ? "Speech recognition is using Apple's online service."
+                     : "Listening for the wake word happens on your iPhone. Nothing is sent anywhere until you say it.")
         }
+    }
+
+    private var heardLine: String {
+        wake.heard.isEmpty
+            ? "Say something: the bar should move and your words appear here."
+            : "Heard: “\(wake.heard)”"
     }
 }
 

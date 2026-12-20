@@ -13,6 +13,7 @@ enum Theme {
     static let text = Color.white
     static let secondary = Color.white.opacity(0.55)
     static let danger = Color(red: 1.0, green: 0.42, blue: 0.40)
+    static let warning = Color(red: 1.0, green: 0.72, blue: 0.30)
 }
 
 /// A rounded card background used across the app.

@@ -10,8 +10,9 @@ enum Persona {
     /// strips the whole "hey jarvis". Includes common mishearings over a Bluetooth mic.
     static let wakeVariants: [String] = [
         "hey jarvis", "hi jarvis", "hello jarvis", "ok jarvis", "okay jarvis", "hey, jarvis",
-        "hey jervis", "hey javis", "hey travis", "hey jarvie", "a jarvis",
-        "jarvis", "jervis",
+        "hay jarvis", "hey jervis", "hey javis", "hey jarvas", "hey jarvus", "hey jarvie",
+        "hey travis", "hey davis", "a jarvis",
+        "jarvis", "jervis", "jarvas", "jarvus",
     ]
 
     /// Phrases that bias speech recognition toward hearing the wake word.

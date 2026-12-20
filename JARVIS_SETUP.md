@@ -34,3 +34,11 @@ On first start Jarvis asks which AI to use. You can change it later in Settings 
 - With **ChatGPT**, Jarvis listens for a few seconds after each answer so you can ask a follow-up.
 - To use the camera, say "What am I looking at?" or "Take a photo and tell me what you see".
 - To use memory, say "Remember that…", "What do you remember?" or "Forget that".
+
+## If Jarvis doesn't hear you
+
+1. Open **Settings** (the gear icon) and look at **Listening**. Say something.
+   - If the **bar moves** and your words appear, the microphone works. Say "Hey Jarvis" clearly.
+   - If the **bar doesn't move**, Jarvis gets no sound. Close Jarvis completely (swipe it away), open it again, and check that the microphone is allowed in iPhone **Settings**, then **Jarvis**.
+2. If a yellow warning shows, it says what's wrong. For example: turn on **Dictation** in iPhone Settings, then **General**, then **Keyboard**.
+3. On the main screen, the ring around the circle moves when Jarvis hears sound. Grey words under "Ready" show what it heard.

@@ -76,7 +76,8 @@ final class Assistant: ObservableObject {
         do {
             try audio.start()
         } catch {
-            errorText = error.localizedDescription
+            // AudioHub shows the problem on screen and keeps retrying by itself.
+            print("[Assistant] Microphone didn't start yet: \(error)")
         }
         if !speechAuthorized {
             errorText = "Turn on Speech Recognition for Jarvis in iPhone Settings so it can hear \"Hey Jarvis\"."
@@ -164,10 +165,21 @@ final class Assistant: ObservableObject {
         }
     }
 
+    /// The AI to use right now: the one chosen in Settings, unless it isn't set up and the other
+    /// one is (e.g. Gemini chosen but no key saved, while ChatGPT is signed in).
+    var activeBrain: BrainKind {
+        switch settings.brain {
+        case .gemini:
+            return !settings.hasGeminiKey && chatgpt.isSignedIn ? .chatgpt : .gemini
+        case .chatgpt:
+            return !chatgpt.isSignedIn && settings.hasGeminiKey ? .gemini : .chatgpt
+        }
+    }
+
     private func beginByTap() {
         userText = ""
         replyText = ""
-        if settings.brain == .gemini {
+        if activeBrain == .gemini {
             startLive(firstText: nil)
             return
         }
@@ -185,7 +197,7 @@ final class Assistant: ObservableObject {
         replyText = ""
         phase = .listening
         // Gemini: open the connection while the request is still being spoken.
-        if settings.brain == .gemini && settings.hasGeminiKey {
+        if activeBrain == .gemini && settings.hasGeminiKey {
             let key = settings.geminiKey
             let voice = settings.geminiVoice
             Task { try? await self.gemini.connect(apiKey: key, voice: voice) }
@@ -195,15 +207,19 @@ final class Assistant: ObservableObject {
     private func handleRequest(_ text: String) {
         userText = text
         replyText = ""
-        switch settings.brain {
+        switch activeBrain {
         case .gemini:
             startLive(firstText: text)
         case .chatgpt:
-            if let command = MemoryCommand.parse(text) {
-                handleMemory(command)
-            } else {
-                askChatGPT(text)
-            }
+            answerWithChatGPT(text)
+        }
+    }
+
+    private func answerWithChatGPT(_ text: String) {
+        if let command = MemoryCommand.parse(text) {
+            handleMemory(command)
+        } else {
+            askChatGPT(text)
         }
     }
 
@@ -334,10 +350,25 @@ final class Assistant: ObservableObject {
                     self.cue()
                 }
                 self.watchLive()
+            } catch GeminiError.cancelled {
+                // The conversation was ended while connecting: nothing to say.
             } catch {
                 guard self.phase == .live else { return }
                 self.phase = .ready
                 self.cleanUpLive()
+                // Gemini isn't working: answer with ChatGPT instead, if it's signed in.
+                if self.chatgpt.isSignedIn {
+                    let reason = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                    self.errorText = "\(reason) Using ChatGPT instead."
+                    if let firstText {
+                        self.answerWithChatGPT(firstText)
+                    } else if self.speechAuthorized {
+                        self.phase = .listening
+                        self.cue()
+                        self.wake.startCapturing()
+                    }
+                    return
+                }
                 self.showError(error)
             }
         }
@@ -495,7 +526,9 @@ final class Assistant: ObservableObject {
         if let gemini = error as? GeminiError {
             switch gemini {
             case .noKey: return "Add your free Gemini key in settings first."
-            default: return "I couldn't start Gemini. Check your key in settings and your connection."
+            case .badKey: return "Your Gemini key didn't work. Please check it in settings."
+            case .quota: return "Gemini's free limit is used up for now. Try again later, or switch to ChatGPT in settings."
+            default: return "I couldn't reach Gemini. Please check your internet connection."
             }
         }
         if let chat = error as? ChatGPTError {
